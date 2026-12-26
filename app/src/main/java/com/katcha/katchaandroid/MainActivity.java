@@ -40,13 +40,14 @@ public class MainActivity extends AppCompatActivity {
 
                     @Override
                     public void onCancel() {
+                        appendLog("Challenge cancelled.");
                         katchaDialog.dismiss();
                     }
                 };
 
                 KatchaDialog.Builder katchaDialogBuilder = new KatchaDialog.Builder(
                         "p3eej112m6",
-                        "demo.katcha.eu", katchaListener);
+                        "localhost", katchaListener);
                 katchaDialogBuilder.setTheme("dark");
                 katchaDialogBuilder.setBackgroundColor("#7E7E7E");
                 katchaDialogBuilder.setChallengeUrl("https://widget.katcha.eu/show_challenge");
