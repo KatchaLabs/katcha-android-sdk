@@ -7,36 +7,17 @@ This SDK provides a wrapper for [Katcha](https://docs.katcha.eu). You will need 
 
 ### Installation
 
-## Gradle
-<pre>
-// Register JitPack Repository inside the root build.gradle file
-repositories {
-    <b>maven { url 'https://jitpack.io' }</b> 
-}
-// Add Katcha sdk dependency inside the app's build.gradle file
-dependencies {
-    <b>implementation 'com.github.katcha:katcha_android_sdk:v0.1.1'</b>
-}
-</pre>
+Use JDK 17 and Android SDK 35 to build the sample and library.
 
-## Maven
-```xml
-<repositories>
-    <repository>
-        <id>jitpack.io</id>
-        <url>https://jitpack.io</url>
-    </repository>
-</repositories>
-
-//Step 2. Add the dependency
-<dependency>
-    <groupId>com.github.katcha</groupId>
-    <artifactId>katcha_android_sdk</artifactId>
-    <version>v0.1.1</version>
-</dependency>
+```sh
+./gradlew :app:assembleDebug :andsdk:assembleRelease
 ```
 
-
+To use the SDK from source, copy the `andsdk` module into your Android project, add
+`include(":andsdk")` to settings.gradle and add `implementation project(":andsdk")`
+to the app dependencies. Declare `android.permission.INTERNET` in the app manifest.
+The sample uses a test key. Set your own public site key and registered domain.
+Keep the secret key on the server.
 
 #### Display a Katcha challenge
 
@@ -51,8 +32,7 @@ KatchaDialog.KatchaListener katchaListener = new KatchaDialog.KatchaListener() {
                 Toast.LENGTH_LONG).show();
         katchaDialog.dismiss();
 
-        Log.d("Token: [" + token + "]");
-        txvLog.setText("KatchaToken: \n" + token);
+        // Send the token to your backend for verification.
     }
 
     @Override
@@ -63,6 +43,7 @@ KatchaDialog.KatchaListener katchaListener = new KatchaDialog.KatchaListener() {
 
 KatchaDialog.Builder katchaDialogBuilder = new KatchaDialog.Builder(
     YOUR_API_SITE_KEY, DOMAIN, katchaListener);
+katchaDialogBuilder.setChallengeUrl("https://widget.katcha.eu/show_challenge");
 katchaDialog = katchaDialogBuilder.build();
 katchaDialog.show(getSupportFragmentManager(), "katcha_dialog");
 ```
@@ -73,11 +54,11 @@ KatchaDialog.Builder katchaDialogBuilder = new KatchaDialog.Builder(
     YOUR_API_SITE_KEY, DOMAIN, katchaListener);
 katchaDialogBuilder.setTheme("dark"); //Optional
 katchaDialogBuilder.setBackgroundColor("#7E7E7E"); //Optional
-katchaDialogBuilder.setChallengeUrl(YOUR_URL); //Optional
+katchaDialogBuilder.setChallengeUrl(YOUR_URL); //Required HTTPS endpoint
 katchaDialog = katchaDialogBuilder.build();
 ```
 
-You can also set timeout and listener for response code:
+The timeout covers page loading. An HTTP 200 response does not indicate challenge completion. Use onSuccess and verify the token on your server.
 
 ```java
 katchaDialogBuilder.setResponseCodeListener(new KatchaDialog.ResponseCodeListener() {

@@ -7,6 +7,7 @@ import android.content.DialogInterface;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -17,6 +18,8 @@ import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -25,6 +28,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.DialogFragment;
@@ -73,6 +77,8 @@ public class KatchaDialog extends DialogFragment {
             int width = ViewGroup.LayoutParams.MATCH_PARENT;
             int height = ViewGroup.LayoutParams.MATCH_PARENT;
             dialog.getWindow().setLayout(width, height);
+            dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
         }
@@ -118,6 +124,7 @@ public class KatchaDialog extends DialogFragment {
 
         final WebSettings settings = webMain.getSettings();
         settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
         settings.setLoadWithOverviewMode(true);
         webMain.setBackgroundColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
@@ -128,22 +135,25 @@ public class KatchaDialog extends DialogFragment {
             webMain.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         }
         webMain.addJavascriptInterface(javascriptInterface, "AndroidInterface");
-        webMain.loadUrl(getCaptchaUrl());
-
-
         webMain.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
                 String mainUrl = getCaptchaUrl();
-                if(mainUrl.equals(url)) {
+                if (responseCodeListener != null && mainUrl.equals(url)) {
+                    HttpURLConnection connection = null;
                     try {
-                        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                        connection = (HttpURLConnection) new URL(url).openConnection();
+                        connection.setConnectTimeout(5000);
+                        connection.setReadTimeout(5000);
                         connection.setRequestMethod("GET");
-                        int responseCode = connection.getResponseCode();
-                        if (responseCodeListener != null) {
-                            responseCodeListener.onResponse(responseCode);
-                        }
+                        int status = connection.getResponseCode();
+                        timeoutHandler.post(() -> {
+                            if (view == webMain) responseCodeListener.onResponse(status);
+                        });
                     } catch (IOException e) {
+                        Log.w("KatchaDialog", "HTTP status request failed", e);
+                    } finally {
+                        if (connection != null) connection.disconnect();
                     }
                 }
 
@@ -153,11 +163,12 @@ public class KatchaDialog extends DialogFragment {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (view != webMain) return;
                 cancelTimer();
 
                 if(timeoutDuration > 0) {
                     timeoutHandler.postDelayed(() -> {
-                        if(timeoutCallback != null){
+                        if (webMain == view && timeoutCallback != null) {
                             webMain.stopLoading();
                             timeoutCallback.onTimeout();
                         }
@@ -165,25 +176,49 @@ public class KatchaDialog extends DialogFragment {
                 }
             }
 
+            @Override
             public void onPageFinished(WebView view, String url) {
+                if (view != webMain) return;
                 progressBar.setVisibility(View.GONE);
                 cancelTimer();
-                Log.d("KatchaPageFinished", "Success: " + url);
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
+                if (view == webMain && request.isForMainFrame()) {
+                    progressBar.setVisibility(View.GONE);
+                    cancelTimer();
+                    Log.w("KatchaDialog", "Page load failed: " + error.getErrorCode()
+                            + " " + error.getDescription());
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view != webMain) return false;
                 cancelTimer();
-                Log.d("KatchaReceiveError", error.toString());
+                releaseWebView();
+                Log.w("KatchaDialog", "WebView renderer stopped");
+                if (isAdded()) {
+                    Toast.makeText(requireContext(), R.string.katcha_renderer_stopped,
+                            Toast.LENGTH_LONG).show();
+                    dismissAllowingStateLoss();
+                }
+                return true;
             }
 
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 super.onReceivedHttpError(view, request, errorResponse);
-                cancelTimer();
+                if (view == webMain && request.isForMainFrame()) {
+                    progressBar.setVisibility(View.GONE);
+                    cancelTimer();
+                    Log.w("KatchaDialog", "Page returned HTTP " + errorResponse.getStatusCode());
+                }
             }
         });
+        webMain.loadUrl(getCaptchaUrl());
     }
 
     @Override
@@ -192,25 +227,47 @@ public class KatchaDialog extends DialogFragment {
         cancelTimer();
     }
 
+    @Override
+    public void onDestroyView() {
+        cancelTimer();
+        releaseWebView();
+        rootView = null;
+        progressBar = null;
+        ivClose = null;
+        activity = null;
+        super.onDestroyView();
+    }
+
+    private void releaseWebView() {
+        WebView view = webMain;
+        if (view == null) return;
+        webMain = null;
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+        view.destroy();
+    }
+
     public void cancelTimer(){
         timeoutHandler.removeCallbacksAndMessages(null);
     }
 
     private String getCaptchaUrl(){
-        StringBuilder urlBuilder = new StringBuilder(challengeUrl);
-        urlBuilder.append("?site_key=");
-        urlBuilder.append(siteKey);
-        urlBuilder.append("&domain=");
-        urlBuilder.append(domain);
-        if (!theme.isEmpty()) {
-            urlBuilder.append("&theme=");
-            urlBuilder.append(theme);
+        Uri endpoint = Uri.parse(challengeUrl);
+        Uri.Builder urlBuilder = endpoint.buildUpon().clearQuery();
+        for (String name : endpoint.getQueryParameterNames()) {
+            if ("site_key".equals(name) || "domain".equals(name)
+                    || (!theme.isEmpty() && "theme".equals(name))
+                    || (!bgColor.isEmpty() && "bg_color".equals(name))) continue;
+            for (String value : endpoint.getQueryParameters(name)) {
+                urlBuilder.appendQueryParameter(name, value);
+            }
         }
-        if (!bgColor.isEmpty()) {
-            urlBuilder.append("&bg_color=");
-            urlBuilder.append(bgColor);
-        }
-        return urlBuilder.toString();
+        urlBuilder.appendQueryParameter("site_key", siteKey);
+        urlBuilder.appendQueryParameter("domain", domain);
+        if (!theme.isEmpty()) urlBuilder.appendQueryParameter("theme", theme);
+        if (!bgColor.isEmpty()) urlBuilder.appendQueryParameter("bg_color", bgColor);
+        return urlBuilder.build().toString();
     }
 
     public static abstract class ResponseCodeListener extends ArcSerializable {
